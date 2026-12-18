@@ -1,0 +1,43 @@
+cd /mnt/user-data/outputs && python3 - <<'E'
+import base64,re
+src=open('sx/index.html',encoding='utf8').read()
+def build(s):
+    a=s.index('<script>window.SX_SERVER'); d=s.index('document.write',a); b=s.index('</script>',d)+len('</script>')
+    s=s[:a]+'<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>'+s[b:]
+    a=s.index('function makeRoom(){'); b=s.index('room=makeRoom();')+len('room=makeRoom();')
+    poll='''function makeRoom(){const me={},P={};let id='me';
+async function sync(){try{const r=await fetch('/s?id='+encodeURIComponent(id),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(me)});const d=await r.json();id=d.id;for(const k in P)delete P[k];for(const k in d.peers)P[k]=d.peers[k]}catch(e){}}
+let busy=false;setInterval(()=>{if(!busy){busy=true;sync().finally(()=>{busy=false})}},150);
+return{peers:()=>[{peer:id,isMe:true,sameTab:true,kind:'viewer',presence:me},...Object.keys(P).map(k=>({peer:k,isMe:false,sameTab:false,kind:'viewer',presence:P[k]}))],
+presence(patch){for(const k in patch){if(patch[k]===null)delete me[k];else me[k]=patch[k]}return Promise.resolve()}}}
+room=makeRoom();'''
+    s=s[:a]+poll+s[b:]
+    assert 'WebSocket' not in s and 'SX_SERVER' not in s and 'document.write' not in s
+    return s
+game=build(src)
+server='''const http=require('http');
+const HTML=Buffer.from("%s","base64").toString("utf8");
+const peers=new Map();let n=0;
+function clean(){const t=Date.now();for(const [k,v] of peers)if(t-v.t>4000)peers.delete(k)}
+http.createServer((q,r)=>{const u=new URL(q.url,'http://x');
+if(u.pathname==='/'&&q.method==='GET'){r.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});return r.end(HTML)}
+if(u.pathname==='/s'&&q.method==='POST'){let b='';q.on('data',c=>{b+=c;if(b.length>200000)q.destroy()});
+q.on('end',()=>{let d={};try{d=JSON.parse(b)}catch(e){}clean();
+let id=u.searchParams.get('id');if(!peers.has(id)){id='p'+(++n).toString(36)+Math.random().toString(36).slice(2,6)}
+peers.set(id,{d,t:Date.now()});const out={};for(const [k,v] of peers)if(k!==id)out[k]=v.d;
+r.writeHead(200,{'Content-Type':'application/json'});r.end(JSON.stringify({id,peers:out}))});return}
+r.writeHead(404);r.end('not found')}).listen(process.env.PORT||3000,()=>console.log('Shooter X running'));
+''' % base64.b64encode(game.encode('utf8')).decode()
+open('server.js','w',encoding='utf8').write(server)
+open('shooter-x-code.html','w',encoding='utf8').write(game)
+print('built both')
+E
+node --check server.js && echo SRV_OK
+python3 -c "
+import re;s=open('/mnt/user-data/outputs/shooter-x-code.html',encoding='utf8').read()
+open('/home/claude/code.js','w',encoding='utf8').write(max(re.findall(r'<script>(.*?)</script>',s,re.S),key=len))"
+node --check /home/claude/code.js && echo CODE_OK
+(PORT=3996 node server.js >/tmp/s4.log 2>&1 &); sleep 1
+echo "status: $(curl -s -o /dev/null -w '%{http_code}' http://localhost:3996/)"
+echo "has_fix: $(curl -s http://localhost:3996/ | grep -c 'var BG={}')"
+pkill -f "node server.js"; true
